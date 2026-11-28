@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "IDM Native Companion",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5HIyB9kc6Upll/07Exin3UyqakA5Nm+4sKyTCdDiZtaGEcBA/DhMqA+LgXGSKnFsspKMUtytC8WhMn23NWv4x49wiZzFbnW4mc0J7wqCyWUEj97qWXhap1113OF2rThk+ibeZiGGSCmTh/Nw1RySFkJPQMdxZdBzAI6Cg46P4QOW/MkmNs16VXaj5OVfHb9D/12ZZKVQfV1mYDD8GoESnWbrnxq5iy/jAgo/YAalOe7zV0cK6V85bo+giGxjxhbIcMJun4sTfZHy9I7UF7RfGtuDZO2xg4TWv+zHaJBQUt2npO0FgjOeDJi/aYgbKtIVAaRQasVBIQZ2MC/L26B44QIDAQAB",
   "description": "High-performance download interception and media stream sniffer",
   "permissions": [
     "downloads",

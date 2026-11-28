@@ -2,7 +2,9 @@ pub mod os;
 pub mod ui;
 
 use crate::os::clipboard_monitor::ClipboardMonitor;
-use crate::os::windows_registry_installer::ensure_native_host_registered;
+use crate::os::windows_registry_installer::{
+    ensure_native_host_registered, DEFAULT_EXTENSION_ID,
+};
 use crate::ui::main_window::IdmApp;
 use crate::ui::tray::SystemTrayManager;
 use idm_core::engine::manager::DownloadManager;
@@ -21,8 +23,8 @@ fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
     if let Ok(exe) = std::env::current_exe() {
-        let host_exe = exe.with_file_name("idm-native-host.exe");
-        let _ = ensure_native_host_registered(&host_exe, &["*"]);
+        let host_exe = exe.with_file_name("native-host.exe");
+        let _ = ensure_native_host_registered(&host_exe, &[DEFAULT_EXTENSION_ID]);
     }
 
     let rt = Runtime::new()?;

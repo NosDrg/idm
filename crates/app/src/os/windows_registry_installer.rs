@@ -8,6 +8,8 @@ use winreg::RegKey;
 
 const CHROME_NM_KEY: &str = r"Software\Google\Chrome\NativeMessagingHosts";
 const EDGE_NM_KEY: &str = r"Software\Microsoft\Edge\NativeMessagingHosts";
+pub const DEFAULT_EXTENSION_ID: &str = "lakjkaofjacajfejicacfdfpdfgklhaa";
+pub const DEFAULT_ALLOWED_ORIGIN: &str = "chrome-extension://lakjkaofjacajfejicacfdfpdfgklhaa/";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeMessagingManifest {
@@ -20,17 +22,17 @@ pub struct NativeMessagingManifest {
 }
 
 pub fn ensure_native_host_registered(host_exe_path: &Path, extension_ids: &[&str]) -> Result<()> {
-    let origins: Vec<String> = extension_ids
-        .iter()
-        .map(|id| {
-            let trimmed = id.trim().trim_end_matches('/');
-            if trimmed.starts_with("chrome-extension://") {
-                format!("{trimmed}/")
-            } else {
-                format!("chrome-extension://{trimmed}/")
-            }
-        })
-        .collect();
+    let manifest_dir = host_exe_path.parent().unwrap_or_else(|| Path::new("."));
+    let manifest_path = manifest_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+
+    let mut origins = read_existing_origins(&manifest_path);
+    push_unique_origin(&mut origins, DEFAULT_ALLOWED_ORIGIN);
+
+    for id in extension_ids {
+        if let Some(norm) = normalize_origin(id) {
+            push_unique_origin(&mut origins, &norm);
+        }
+    }
 
     let manifest = NativeMessagingManifest {
         name: NATIVE_HOST_NAME.to_string(),
@@ -40,10 +42,6 @@ pub fn ensure_native_host_registered(host_exe_path: &Path, extension_ids: &[&str
         allowed_origins: origins,
     };
 
-    let manifest_dir = host_exe_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."));
-    let manifest_path = manifest_dir.join(format!("{NATIVE_HOST_NAME}.json"));
     let json_bytes = serde_json::to_vec_pretty(&manifest)?;
     fs::write(&manifest_path, json_bytes).context("Failed to write native host manifest JSON")?;
 
@@ -59,4 +57,38 @@ pub fn ensure_native_host_registered(host_exe_path: &Path, extension_ids: &[&str
     }
 
     Ok(())
+}
+
+fn read_existing_origins(manifest_path: &Path) -> Vec<String> {
+    let Ok(bytes) = fs::read(manifest_path) else {
+        return Vec::new();
+    };
+    let Ok(existing) = serde_json::from_slice::<NativeMessagingManifest>(&bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for raw in existing.allowed_origins {
+        if let Some(norm) = normalize_origin(&raw) {
+            push_unique_origin(&mut out, &norm);
+        }
+    }
+    out
+}
+
+fn normalize_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "*" || trimmed == "chrome-extension://*" {
+        return None;
+    }
+    if trimmed.starts_with("chrome-extension://") {
+        Some(format!("{trimmed}/"))
+    } else {
+        Some(format!("chrome-extension://{trimmed}/"))
+    }
+}
+
+fn push_unique_origin(list: &mut Vec<String>, origin: &str) {
+    if !list.iter().any(|existing| existing.eq_ignore_ascii_case(origin)) {
+        list.push(origin.to_string());
+    }
 }
