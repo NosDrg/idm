@@ -12,16 +12,21 @@ use crate::protocol::hls_parser::download_hls_stream;
 use crate::protocol::http_client::HttpClient;
 use crate::storage::checksum::verify_file_checksum;
 use crate::storage::chunk_writer::ChunkWriter;
+use crate::storage::file_allocator::part_file_path;
 use crate::traits::{Downloader, StorageRepo};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 pub struct LiveJobState {
     pub cancel_flag: Arc<AtomicBool>,
+    pub done_flag: Arc<AtomicBool>,
+    pub done_notify: Arc<Notify>,
     pub slots: Arc<RwLock<Vec<ActiveSegmentSlot>>>,
     pub total_bytes: Option<u64>,
     pub speed_bps: Arc<AtomicU64>,
@@ -54,6 +59,8 @@ impl DownloadManager {
             task.segments.iter().map(ActiveSegmentSlot::from_state).collect();
         let job_state = Arc::new(LiveJobState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            done_flag: Arc::new(AtomicBool::new(false)),
+            done_notify: Arc::new(Notify::new()),
             slots: Arc::new(RwLock::new(initial_slots)),
             total_bytes: task.total_bytes,
             speed_bps: Arc::new(AtomicU64::new(0)),
@@ -65,7 +72,10 @@ impl DownloadManager {
 
         tokio::spawn(async move {
             let id = task.id;
-            let outcome = execute_download(task, Arc::clone(&repo), http, limiter, job_state).await;
+            let outcome =
+                execute_download(task, Arc::clone(&repo), http, limiter, Arc::clone(&job_state))
+                    .await;
+            sync_progress_to_repo(id, &job_state, &repo).await;
             if let Ok(mut map) = active_jobs.write() {
                 map.remove(&id);
             }
@@ -76,7 +86,24 @@ impl DownloadManager {
                         .await;
                 }
             }
+            job_state.done_flag.store(true, Ordering::Release);
+            job_state.done_notify.notify_waiters();
         });
+    }
+
+    async fn stop_and_await_job(&self, id: Uuid) {
+        let job_opt = self
+            .active_jobs
+            .read()
+            .ok()
+            .and_then(|map| map.get(&id).cloned());
+        if let Some(job) = job_opt {
+            job.cancel_flag.store(true, Ordering::Release);
+            let notified = job.done_notify.notified();
+            if !job.done_flag.load(Ordering::Acquire) {
+                let _ = tokio::time::timeout(Duration::from_secs(5), notified).await;
+            }
+        }
     }
 }
 
@@ -93,23 +120,7 @@ impl Downloader for DownloadManager {
 
         let target_path = req.target_dir.join(&filename);
         let max_conn = req.max_connections.clamp(1, 32);
-        let segments = match (meta.content_length, meta.accepts_ranges) {
-            (Some(total), true) if total > 0 => DynamicSegmenter::new(max_conn).initial_plan(total),
-            (Some(total), false) if total > 0 => vec![SegmentState {
-                id: 0,
-                start_byte: 0,
-                end_byte: total - 1,
-                downloaded_bytes: 0,
-                completed: false,
-            }],
-            _ => vec![SegmentState {
-                id: 0,
-                start_byte: 0,
-                end_byte: 0,
-                downloaded_bytes: 0,
-                completed: false,
-            }],
-        };
+        let segments = build_initial_segments(meta.content_length, meta.accepts_ranges, max_conn);
 
         let task = DownloadTask {
             id: Uuid::new_v4(),
@@ -138,9 +149,10 @@ impl Downloader for DownloadManager {
     }
 
     async fn pause(&self, id: Uuid) -> Result<()> {
-        if let Ok(map) = self.active_jobs.read() {
-            if let Some(job) = map.get(&id) {
-                job.cancel_flag.store(true, Ordering::Release);
+        self.stop_and_await_job(id).await;
+        if let Some(task) = self.repo.get_task(id).await? {
+            if task.status == DownloadStatus::Completed {
+                return Ok(());
             }
         }
         self.repo
@@ -149,11 +161,15 @@ impl Downloader for DownloadManager {
     }
 
     async fn resume(&self, id: Uuid) -> Result<()> {
+        self.stop_and_await_job(id).await;
         let mut task = self
             .repo
             .get_task(id)
             .await?
             .ok_or(CoreError::NotFound(id))?;
+        if task.status == DownloadStatus::Completed {
+            return Ok(());
+        }
         let meta = self.http_client.probe(&task.url, &task.headers).await?;
 
         let etag_changed = task.etag.is_some() && meta.etag.is_some() && task.etag != meta.etag;
@@ -175,14 +191,11 @@ impl Downloader for DownloadManager {
     }
 
     async fn cancel(&self, id: Uuid, delete_file: bool) -> Result<()> {
-        if let Ok(map) = self.active_jobs.read() {
-            if let Some(job) = map.get(&id) {
-                job.cancel_flag.store(true, Ordering::Release);
-            }
-        }
+        self.stop_and_await_job(id).await;
         if delete_file {
             if let Some(task) = self.repo.get_task(id).await? {
                 let _ = tokio::fs::remove_file(&task.target_path).await;
+                let _ = tokio::fs::remove_file(part_file_path(&task.target_path)).await;
             }
         }
         self.repo.delete_task(id).await
@@ -235,6 +248,30 @@ impl Downloader for DownloadManager {
     }
 }
 
+fn build_initial_segments(
+    content_length: Option<u64>,
+    accepts_ranges: bool,
+    max_conn: u8,
+) -> Vec<SegmentState> {
+    match (content_length, accepts_ranges) {
+        (Some(total), true) if total > 0 => DynamicSegmenter::new(max_conn).initial_plan(total),
+        (Some(total), false) if total > 0 => vec![SegmentState {
+            id: 0,
+            start_byte: 0,
+            end_byte: total - 1,
+            downloaded_bytes: 0,
+            completed: false,
+        }],
+        _ => vec![SegmentState {
+            id: 0,
+            start_byte: 0,
+            end_byte: 0,
+            downloaded_bytes: 0,
+            completed: false,
+        }],
+    }
+}
+
 async fn execute_download(
     task: DownloadTask,
     repo: Arc<dyn StorageRepo>,
@@ -242,40 +279,64 @@ async fn execute_download(
     limiter: Arc<SpeedLimiter>,
     job: Arc<LiveJobState>,
 ) -> Result<()> {
+    let temp_path = part_file_path(&task.target_path);
     if is_hls_url_or_mime(&task.url, None) {
-        let counter = job
-            .slots
-            .read()
-            .ok()
-            .and_then(|s| s.first().map(|slot| Arc::clone(&slot.downloaded_bytes)))
-            .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
-        download_hls_stream(
-            &http,
-            &task.url,
-            &task.headers,
-            &task.target_path,
-            &limiter,
-            &counter,
-            &job.cancel_flag,
-        )
-        .await?;
-        sync_progress_to_repo(task.id, &job, &repo).await;
-        repo.update_task_status(task.id, DownloadStatus::Completed, None)
-            .await?;
-        return Ok(());
+        return execute_hls_job(&task, &temp_path, &repo, &http, &limiter, &job).await;
     }
 
-    let writer = Arc::new(ChunkWriter::open(&task.target_path, task.total_bytes)?);
+    let writer = Arc::new(ChunkWriter::open(&temp_path, task.total_bytes)?);
     let worker = Arc::new(SegmentWorker::new(
         http,
         Arc::clone(&writer),
         limiter,
         RetryPolicy::default(),
     ));
+    let ticker = spawn_throttled_repo_sync(task.id, Arc::clone(&job), Arc::clone(&repo));
+    let run_res = run_segment_pool(&task, &worker, &job).await;
+    ticker.abort();
+
+    run_res?;
+    finalize_download_file(&task, &temp_path, &writer, &repo, &job).await
+}
+
+async fn execute_hls_job(
+    task: &DownloadTask,
+    temp_path: &Path,
+    repo: &Arc<dyn StorageRepo>,
+    http: &HttpClient,
+    limiter: &SpeedLimiter,
+    job: &Arc<LiveJobState>,
+) -> Result<()> {
+    let counter = job
+        .slots
+        .read()
+        .ok()
+        .and_then(|s| s.first().map(|slot| Arc::clone(&slot.downloaded_bytes)))
+        .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
+    download_hls_stream(
+        http,
+        &task.url,
+        &task.headers,
+        temp_path,
+        limiter,
+        &counter,
+        &job.cancel_flag,
+    )
+    .await?;
+    atomic_rename_part(temp_path, &task.target_path).await?;
+    repo.update_task_status(task.id, DownloadStatus::Completed, None)
+        .await
+}
+
+async fn run_segment_pool(
+    task: &DownloadTask,
+    worker: &Arc<SegmentWorker>,
+    job: &Arc<LiveJobState>,
+) -> Result<()> {
     let segmenter = DynamicSegmenter::new(task.max_connections);
     let unbounded = task.total_bytes.is_none();
-
     let mut join_set = JoinSet::new();
+
     let initial_slots: Vec<ActiveSegmentSlot> = job
         .slots
         .read()
@@ -284,17 +345,16 @@ async fn execute_download(
 
     for slot in initial_slots {
         if !slot.to_state().completed || unbounded {
-            spawn_slot_worker(&mut join_set, Arc::clone(&worker), &task, &slot, &job, unbounded);
+            spawn_slot_worker(&mut join_set, Arc::clone(worker), task, &slot, job, unbounded);
         }
     }
 
     let mut next_id = task.segments.len() as u8;
     while let Some(joined) = join_set.join_next().await {
-        sync_progress_to_repo(task.id, &job, &repo).await;
         let worker_res = joined.map_err(|e| CoreError::Protocol(e.to_string()))?;
         worker_res?;
 
-        if !unbounded && task.supports_range && !job.cancel_flag.load(Ordering::Acquire) {
+        if !unbounded && task.supports_range && !job.cancel_flag.load(Ordering::Relaxed) {
             let stolen_slot = job.slots.write().ok().and_then(|mut slots| {
                 let state = segmenter.try_steal_work(&slots, next_id)?;
                 next_id = next_id.saturating_add(1);
@@ -303,30 +363,55 @@ async fn execute_download(
                 Some(new_slot)
             });
             if let Some(new_slot) = stolen_slot {
-                spawn_slot_worker(
-                    &mut join_set,
-                    Arc::clone(&worker),
-                    &task,
-                    &new_slot,
-                    &job,
-                    false,
-                );
+                spawn_slot_worker(&mut join_set, Arc::clone(worker), task, &new_slot, job, false);
             }
         }
     }
+    Ok(())
+}
 
-    writer.flush()?;
-    sync_progress_to_repo(task.id, &job, &repo).await;
+async fn finalize_download_file(
+    task: &DownloadTask,
+    temp_path: &Path,
+    writer: &Arc<ChunkWriter>,
+    repo: &Arc<dyn StorageRepo>,
+    job: &Arc<LiveJobState>,
+) -> Result<()> {
+    writer.flush_async().await?;
+    sync_progress_to_repo(task.id, job, repo).await;
 
     if let Some(ref spec) = task.checksum {
         repo.update_task_status(task.id, DownloadStatus::Verifying, None)
             .await?;
-        verify_file_checksum(&task.target_path, spec).await?;
+        verify_file_checksum(temp_path, spec).await?;
     }
 
+    atomic_rename_part(temp_path, &task.target_path).await?;
     repo.update_task_status(task.id, DownloadStatus::Completed, None)
-        .await?;
+        .await
+}
+
+async fn atomic_rename_part(temp_path: &Path, target_path: &Path) -> Result<()> {
+    if tokio::fs::try_exists(target_path).await.unwrap_or(false) {
+        let _ = tokio::fs::remove_file(target_path).await;
+    }
+    tokio::fs::rename(temp_path, target_path).await?;
     Ok(())
+}
+
+fn spawn_throttled_repo_sync(
+    id: Uuid,
+    job: Arc<LiveJobState>,
+    repo: Arc<dyn StorageRepo>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(1500));
+        interval.tick().await;
+        while !job.cancel_flag.load(Ordering::Relaxed) {
+            interval.tick().await;
+            sync_progress_to_repo(id, &job, &repo).await;
+        }
+    })
 }
 
 fn spawn_slot_worker(
@@ -350,11 +435,7 @@ fn spawn_slot_worker(
     join_set.spawn(async move { worker.run(ctx).await });
 }
 
-async fn sync_progress_to_repo(
-    id: Uuid,
-    job: &Arc<LiveJobState>,
-    repo: &Arc<dyn StorageRepo>,
-) {
+async fn sync_progress_to_repo(id: Uuid, job: &Arc<LiveJobState>, repo: &Arc<dyn StorageRepo>) {
     let segments: Vec<SegmentState> = job
         .slots
         .read()

@@ -1,6 +1,12 @@
 use crate::error::Result;
 use std::fs::{self, File, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub fn part_file_path(target_path: &Path) -> PathBuf {
+    let mut os = target_path.as_os_str().to_os_string();
+    os.push(".idm.part");
+    PathBuf::from(os)
+}
 
 pub fn preallocate_file(path: &Path, size_bytes: u64) -> Result<File> {
     if let Some(parent) = path.parent() {
@@ -16,7 +22,10 @@ pub fn preallocate_file(path: &Path, size_bytes: u64) -> Result<File> {
         .open(path)?;
 
     if size_bytes > 0 {
-        file.set_len(size_bytes)?;
+        let current_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if current_len != size_bytes {
+            file.set_len(size_bytes)?;
+        }
     }
     Ok(file)
 }

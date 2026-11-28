@@ -3,6 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub const MIN_SPLIT_SIZE_BYTES: u64 = 512 * 1024;
+pub const MIN_STEAL_REMAINING_BYTES: u64 = 1024 * 1024;
+const SMALL_FILE_THRESHOLD: u64 = 2 * 1024 * 1024;
+const MEDIUM_FILE_THRESHOLD: u64 = 10 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct ActiveSegmentSlot {
@@ -23,8 +26,8 @@ impl ActiveSegmentSlot {
     }
 
     pub fn to_state(&self) -> SegmentState {
-        let end = self.end_byte.load(Ordering::Acquire);
-        let dl = self.downloaded_bytes.load(Ordering::Acquire);
+        let end = self.end_byte.load(Ordering::Relaxed);
+        let dl = self.downloaded_bytes.load(Ordering::Relaxed);
         let span = if end >= self.start_byte {
             end - self.start_byte + 1
         } else {
@@ -51,12 +54,23 @@ impl DynamicSegmenter {
         }
     }
 
+    pub fn smart_connection_cap(&self, total_bytes: u64) -> u8 {
+        let tier_cap = if total_bytes < SMALL_FILE_THRESHOLD {
+            1
+        } else if total_bytes <= MEDIUM_FILE_THRESHOLD {
+            4
+        } else {
+            self.max_segments
+        };
+        let by_min_chunk = (total_bytes / MIN_SPLIT_SIZE_BYTES).max(1);
+        tier_cap.min(self.max_segments).min(by_min_chunk as u8).max(1)
+    }
+
     pub fn initial_plan(&self, total_bytes: u64) -> Vec<SegmentState> {
         if total_bytes == 0 {
             return Vec::new();
         }
-        let max_by_size = (total_bytes / MIN_SPLIT_SIZE_BYTES).max(1);
-        let count = (self.max_segments as u64).min(max_by_size) as u8;
+        let count = self.smart_connection_cap(total_bytes);
         let chunk = total_bytes / (count as u64);
         let mut segments = Vec::with_capacity(count as usize);
 
@@ -83,8 +97,9 @@ impl DynamicSegmenter {
         let mut max_rem = 0u64;
 
         for (idx, slot) in slots.iter().enumerate() {
-            let cur = slot.start_byte.saturating_add(slot.downloaded_bytes.load(Ordering::Acquire));
-            let end = slot.end_byte.load(Ordering::Acquire);
+            let dl = slot.downloaded_bytes.load(Ordering::Relaxed);
+            let cur = slot.start_byte.saturating_add(dl);
+            let end = slot.end_byte.load(Ordering::Relaxed);
             if end > cur {
                 let rem = end - cur + 1;
                 if rem > max_rem {
@@ -95,14 +110,15 @@ impl DynamicSegmenter {
         }
 
         let victim = &slots[target_idx?];
-        if max_rem < MIN_SPLIT_SIZE_BYTES * 2 {
+        if max_rem < MIN_STEAL_REMAINING_BYTES {
             return None;
         }
 
         loop {
             let old_end = victim.end_byte.load(Ordering::Acquire);
-            let cur = victim.start_byte.saturating_add(victim.downloaded_bytes.load(Ordering::Acquire));
-            if old_end <= cur || (old_end - cur + 1) < MIN_SPLIT_SIZE_BYTES * 2 {
+            let dl = victim.downloaded_bytes.load(Ordering::Relaxed);
+            let cur = victim.start_byte.saturating_add(dl);
+            if old_end <= cur || (old_end - cur + 1) < MIN_STEAL_REMAINING_BYTES {
                 return None;
             }
             let mid = cur + (old_end - cur) / 2;
