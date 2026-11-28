@@ -1,13 +1,15 @@
 use egui::{Context, Window};
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub default_download_dir: PathBuf,
     pub max_connections_per_task: u8,
     pub max_concurrent_tasks: usize,
     pub global_speed_limit_kbps: Option<u64>,
     pub monitor_clipboard: bool,
+    pub enable_notifications: bool,
 }
 
 impl Default for AppSettings {
@@ -22,6 +24,25 @@ impl Default for AppSettings {
             max_concurrent_tasks: 4,
             global_speed_limit_kbps: None,
             monitor_clipboard: true,
+            enable_notifications: true,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn load_or_default(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_to_disk(&self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, json);
         }
     }
 }
@@ -74,6 +95,10 @@ impl SettingsModal {
                         .text("Speed Limit (KB/s, 0 = Unlimited)"),
                 );
                 ui.checkbox(&mut self.draft.monitor_clipboard, "Auto-capture URLs from Clipboard");
+                ui.checkbox(
+                    &mut self.draft.enable_notifications,
+                    "Enable Windows Toast Notifications",
+                );
                 ui.add_space(10.0);
 
                 if ui.button("Apply & Save").clicked() {

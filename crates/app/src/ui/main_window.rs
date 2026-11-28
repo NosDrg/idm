@@ -1,3 +1,4 @@
+use crate::os::notifier::{notify_download_completed, notify_download_failed};
 use crate::ui::download_table::{render_download_table, TableAction};
 use crate::ui::progress_dialog::ProgressDialog;
 use crate::ui::settings_modal::{AppSettings, SettingsModal};
@@ -7,9 +8,11 @@ use idm_core::models::{
 };
 use idm_core::traits::Downloader;
 use std::collections::HashMap;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::Receiver;
 use uuid::Uuid;
@@ -19,15 +22,18 @@ pub struct IdmApp {
     pub rt: Handle,
     pub url_input: String,
     pub settings: AppSettings,
+    pub settings_path: PathBuf,
     pub settings_modal: SettingsModal,
     pub progress_dialog: ProgressDialog,
     pub inspected_id: Option<Uuid>,
     pub cached_tasks: Arc<Mutex<Vec<DownloadTask>>>,
     pub cached_snapshot: Arc<Mutex<Option<DownloadProgressSnapshot>>>,
     pub clipboard_enabled: Arc<AtomicBool>,
+    pub notifications_enabled: Arc<AtomicBool>,
     pub clipboard_rx: Receiver<String>,
     pub tray: Option<SystemTrayManager>,
     pub last_refresh: Instant,
+    pub listener_spawned: bool,
 }
 
 impl IdmApp {
@@ -37,27 +43,49 @@ impl IdmApp {
         clipboard_enabled: Arc<AtomicBool>,
         clipboard_rx: Receiver<String>,
         tray: Option<SystemTrayManager>,
+        settings_path: PathBuf,
     ) -> Self {
-        let settings = AppSettings::default();
+        let settings = AppSettings::load_or_default(&settings_path);
+        clipboard_enabled.store(settings.monitor_clipboard, Ordering::Relaxed);
+        downloader.set_global_speed_limit(settings.global_speed_limit_kbps.map(|k| k * 1024));
+        let notifications_enabled = Arc::new(AtomicBool::new(settings.enable_notifications));
+
         Self {
             downloader,
             rt,
             url_input: String::new(),
             settings_modal: SettingsModal::new(settings.clone()),
             settings,
+            settings_path,
             progress_dialog: ProgressDialog::new(),
             inspected_id: None,
             cached_tasks: Arc::new(Mutex::new(Vec::new())),
             cached_snapshot: Arc::new(Mutex::new(None)),
             clipboard_enabled,
+            notifications_enabled,
             clipboard_rx,
             tray,
             last_refresh: Instant::now() - Duration::from_secs(5),
+            listener_spawned: false,
         }
     }
 
-    fn refresh_state(&mut self) {
-        if self.last_refresh.elapsed() < Duration::from_millis(250) {
+    fn ensure_state_listener(&mut self, ctx: &egui::Context) {
+        if self.listener_spawned {
+            return;
+        }
+        self.listener_spawned = true;
+        spawn_external_event_watcher(
+            &self.rt,
+            ctx.clone(),
+            Arc::clone(&self.downloader),
+            Arc::clone(&self.cached_tasks),
+            Arc::clone(&self.notifications_enabled),
+        );
+    }
+
+    fn refresh_active_telemetry(&mut self) {
+        if self.last_refresh.elapsed() < Duration::from_millis(80) {
             return;
         }
         self.last_refresh = Instant::now();
@@ -82,21 +110,38 @@ impl IdmApp {
         });
     }
 
-    fn handle_table_action(&mut self, action: TableAction) {
+    fn handle_table_action(&mut self, ctx: &egui::Context, action: TableAction) {
         let dl = Arc::clone(&self.downloader);
+        let egui_ctx = ctx.clone();
         match action {
             TableAction::Pause(id) => {
-                self.rt.spawn(async move { let _ = dl.pause(id).await; });
+                self.rt.spawn(async move {
+                    let _ = dl.pause(id).await;
+                    egui_ctx.request_repaint();
+                });
             }
             TableAction::Resume(id) => {
-                self.rt.spawn(async move { let _ = dl.resume(id).await; });
+                self.rt.spawn(async move {
+                    let _ = dl.resume(id).await;
+                    egui_ctx.request_repaint();
+                });
             }
             TableAction::Cancel(id) => {
-                self.rt.spawn(async move { let _ = dl.cancel(id, false).await; });
+                self.rt.spawn(async move {
+                    let _ = dl.cancel(id, false).await;
+                    egui_ctx.request_repaint();
+                });
             }
             TableAction::Inspect(id) => {
                 self.inspected_id = Some(id);
                 self.progress_dialog.open = true;
+                ctx.request_repaint();
+            }
+            TableAction::OpenFolder(path) => {
+                let select_arg = format!("/select,\"{}\"", path.to_string_lossy());
+                let _ = std::process::Command::new("explorer.exe")
+                    .raw_arg(select_arg)
+                    .spawn();
             }
         }
     }
@@ -104,15 +149,20 @@ impl IdmApp {
     fn poll_background_events(&mut self, ctx: &egui::Context) {
         while let Ok(clip_url) = self.clipboard_rx.try_recv() {
             self.url_input = clip_url;
+            ctx.request_repaint();
         }
         let Some(ref tray) = self.tray else {
             return;
         };
         if let Some(ev) = tray.poll_event() {
             let dl = Arc::clone(&self.downloader);
+            let egui_ctx = ctx.clone();
             match ev {
                 TrayEvent::ShowWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.request_repaint();
                 }
                 TrayEvent::PauseAll => {
                     self.rt.spawn(async move {
@@ -120,6 +170,7 @@ impl IdmApp {
                             for t in tasks.into_iter().filter(|t| t.status == DownloadStatus::Downloading) {
                                 let _ = dl.pause(t.id).await;
                             }
+                            egui_ctx.request_repaint();
                         }
                     });
                 }
@@ -129,6 +180,7 @@ impl IdmApp {
                             for t in tasks.into_iter().filter(|t| t.status == DownloadStatus::Paused) {
                                 let _ = dl.resume(t.id).await;
                             }
+                            egui_ctx.request_repaint();
                         }
                     });
                 }
@@ -142,67 +194,161 @@ impl IdmApp {
 
 impl eframe::App for IdmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ensure_state_listener(ctx);
         self.poll_background_events(ctx);
-        self.refresh_state();
 
-        egui::TopBottomPanel::top("top_toolbar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("IDM Native");
-                ui.separator();
-                ui.label("URL:");
-                let edit = egui::TextEdit::singleline(&mut self.url_input).desired_width(420.0);
-                ui.add(edit);
-
-                if ui.button("Add Download").clicked() && !self.url_input.trim().is_empty() {
-                    let req = DownloadRequest {
-                        url: self.url_input.trim().to_string(),
-                        headers: HashMap::new(),
-                        target_dir: self.settings.default_download_dir.clone(),
-                        filename: None,
-                        max_connections: self.settings.max_connections_per_task,
-                        checksum: None,
-                        priority: 0,
-                    };
-                    self.url_input.clear();
-                    let dl = Arc::clone(&self.downloader);
-                    self.rt.spawn(async move {
-                        let _ = dl.enqueue(req).await;
-                    });
-                }
-                if ui.button("Settings").clicked() {
-                    self.settings_modal.is_open = true;
-                }
-            });
+        let tasks = self
+            .cached_tasks
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let has_active = tasks.iter().any(|t| {
+            matches!(
+                t.status,
+                DownloadStatus::Connecting | DownloadStatus::Downloading | DownloadStatus::Verifying
+            )
         });
+        let is_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
 
+        if has_active && !is_minimized {
+            self.refresh_active_telemetry();
+        }
+
+        render_toolbar(self, ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
-            let tasks = self
-                .cached_tasks
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
             if let Some(action) = render_download_table(ui, &tasks) {
-                self.handle_table_action(action);
+                self.handle_table_action(ctx, action);
             }
         });
 
         if let Some(new_settings) = self.settings_modal.show(ctx) {
             self.clipboard_enabled
                 .store(new_settings.monitor_clipboard, Ordering::Relaxed);
+            self.notifications_enabled
+                .store(new_settings.enable_notifications, Ordering::Relaxed);
             self.downloader
                 .set_global_speed_limit(new_settings.global_speed_limit_kbps.map(|k| k * 1024));
+            new_settings.save_to_disk(&self.settings_path);
             self.settings = new_settings;
         }
 
-        let snap_opt = self
-            .cached_snapshot
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
+        let snap_opt = self.cached_snapshot.lock().ok().and_then(|g| g.clone());
         if let Some(snap) = snap_opt {
             self.progress_dialog.show(ctx, &snap);
         }
 
-        ctx.request_repaint_after(Duration::from_millis(250));
+        if has_active && !is_minimized {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+    }
+}
+
+fn render_toolbar(app: &mut IdmApp, ctx: &egui::Context) {
+    egui::TopBottomPanel::top("top_toolbar").show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            ui.heading("IDM Native");
+            ui.separator();
+            ui.label("URL:");
+            let edit = egui::TextEdit::singleline(&mut app.url_input).desired_width(420.0);
+            ui.add(edit);
+
+            if ui.button("Add Download").clicked() && !app.url_input.trim().is_empty() {
+                let req = DownloadRequest {
+                    url: app.url_input.trim().to_string(),
+                    headers: HashMap::new(),
+                    target_dir: app.settings.default_download_dir.clone(),
+                    filename: None,
+                    max_connections: app.settings.max_connections_per_task,
+                    checksum: None,
+                    priority: 0,
+                };
+                app.url_input.clear();
+                let dl = Arc::clone(&app.downloader);
+                let egui_ctx = ctx.clone();
+                app.rt.spawn(async move {
+                    let _ = dl.enqueue(req).await;
+                    egui_ctx.request_repaint();
+                });
+            }
+            if ui.button("Settings").clicked() {
+                app.settings_modal.is_open = true;
+            }
+        });
+    });
+}
+
+fn spawn_external_event_watcher(
+    rt: &Handle,
+    ctx: egui::Context,
+    dl: Arc<dyn Downloader>,
+    tasks_slot: Arc<Mutex<Vec<DownloadTask>>>,
+    notify_enabled: Arc<AtomicBool>,
+) {
+    rt.spawn(async move {
+        let mut known_states: HashMap<Uuid, DownloadStatus> = HashMap::new();
+        let mut initialized = false;
+        let mut interval = tokio::time::interval(Duration::from_millis(400));
+
+        loop {
+            interval.tick().await;
+            let Ok(tasks) = dl.list_all().await else {
+                continue;
+            };
+            let changed = detect_transitions_and_notify(
+                &tasks,
+                &mut known_states,
+                initialized,
+                notify_enabled.load(Ordering::Relaxed),
+            );
+            initialized = true;
+            if changed {
+                if let Ok(mut guard) = tasks_slot.lock() {
+                    *guard = tasks;
+                }
+                ctx.request_repaint();
+            }
+        }
+    });
+}
+
+fn detect_transitions_and_notify(
+    tasks: &[DownloadTask],
+    known: &mut HashMap<Uuid, DownloadStatus>,
+    initialized: bool,
+    notify: bool,
+) -> bool {
+    let mut changed = tasks.len() != known.len();
+    for t in tasks {
+        let prev = known.insert(t.id, t.status);
+        if prev != Some(t.status) {
+            changed = true;
+            if initialized && notify {
+                fire_transition_toast(t, prev);
+            }
+        }
+    }
+    changed
+}
+
+fn fire_transition_toast(task: &DownloadTask, prev: Option<DownloadStatus>) {
+    if prev == Some(task.status) {
+        return;
+    }
+    match task.status {
+        DownloadStatus::Completed => {
+            let size = task.total_bytes.unwrap_or(task.downloaded_bytes);
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let elapsed_sec = ((now_ms - task.created_at_epoch_ms).max(1000) as u64) / 1000;
+            let avg_speed = size / elapsed_sec.max(1);
+            notify_download_completed(&task.filename, size, avg_speed);
+        }
+        DownloadStatus::Failed => {
+            let err = task.error_message.as_deref().unwrap_or("Network or I/O error");
+            notify_download_failed(&task.filename, err);
+        }
+        _ => {}
     }
 }

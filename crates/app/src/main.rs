@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 pub mod os;
 pub mod ui;
 
@@ -13,30 +15,31 @@ use idm_core::ipc::protocol_schema::NAMED_PIPE_PATH;
 use idm_core::protocol::http_client::HttpClient;
 use idm_core::storage::sqlite_repo::SqliteRepo;
 use idm_core::traits::{Downloader, IpcTransport};
+use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
+    init_logging();
 
     if let Ok(exe) = std::env::current_exe() {
-        let host_exe = exe.with_file_name("native-host.exe");
+        let host_exe = exe.with_file_name("idm-native-host.exe");
         let _ = ensure_native_host_registered(&host_exe, &[DEFAULT_EXTENSION_ID]);
     }
 
     let rt = Runtime::new()?;
-    let db_path = app_data_db_path();
+    let data_dir = app_data_dir();
+    let db_path = data_dir.join("downloads.db");
+    let settings_path = data_dir.join("settings.json");
+
     let repo = Arc::new(SqliteRepo::open(&db_path)?);
     let http = Arc::new(HttpClient::new()?);
     let manager: Arc<dyn Downloader> = Arc::new(DownloadManager::new(repo, http));
 
-    let ipc_server = Arc::new(NamedPipeServer::new(
-        NAMED_PIPE_PATH,
-        Arc::clone(&manager),
-    ));
+    let ipc_server = Arc::new(NamedPipeServer::new(NAMED_PIPE_PATH, Arc::clone(&manager)));
     let ipc_runner = Arc::clone(&ipc_server);
     rt.spawn(async move {
         let _ = ipc_runner.serve().await;
@@ -69,18 +72,42 @@ fn main() -> anyhow::Result<()> {
                 clipboard_enabled,
                 clip_rx,
                 tray,
+                settings_path,
             ))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("eframe error: {e}"))?;
+    .map_err(|e| {
+        tracing::error!("Fatal eframe error: {e}");
+        anyhow::anyhow!("eframe error: {e}")
+    })?;
 
     Ok(())
 }
 
-fn app_data_db_path() -> PathBuf {
+fn app_data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("IDMNative")
-        .join("downloads.db")
+        .join("idm")
+}
+
+fn init_logging() {
+    let log_dir = app_data_dir();
+    let _ = fs::create_dir_all(&log_dir);
+    let log_path = log_dir.join("app.log");
+
+    if let Ok(meta) = fs::metadata(&log_path) {
+        if meta.len() > 5 * 1024 * 1024 {
+            let _ = fs::rename(&log_path, log_dir.join("app.old.log"));
+        }
+    }
+
+    if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+        let _ = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Mutex::new(file))
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::fmt().try_init();
+    }
 }

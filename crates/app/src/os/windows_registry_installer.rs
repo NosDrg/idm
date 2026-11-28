@@ -21,8 +21,20 @@ pub struct NativeMessagingManifest {
     pub allowed_origins: Vec<String>,
 }
 
+pub const NATIVE_HOST_BINARY_NAME: &str = "idm-native-host.exe";
+
 pub fn ensure_native_host_registered(host_exe_path: &Path, extension_ids: &[&str]) -> Result<()> {
-    let manifest_dir = host_exe_path.parent().unwrap_or_else(|| Path::new("."));
+    let resolved_exe = if host_exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("native-host.exe"))
+        .unwrap_or(false)
+    {
+        host_exe_path.with_file_name(NATIVE_HOST_BINARY_NAME)
+    } else {
+        host_exe_path.to_path_buf()
+    };
+    let manifest_dir = resolved_exe.parent().unwrap_or_else(|| Path::new("."));
     let manifest_path = manifest_dir.join(format!("{NATIVE_HOST_NAME}.json"));
 
     let mut origins = read_existing_origins(&manifest_path);
@@ -37,7 +49,7 @@ pub fn ensure_native_host_registered(host_exe_path: &Path, extension_ids: &[&str
     let manifest = NativeMessagingManifest {
         name: NATIVE_HOST_NAME.to_string(),
         description: "IDM Native Messaging Host Bridge".to_string(),
-        path: host_exe_path.to_string_lossy().to_string(),
+        path: resolved_exe.to_string_lossy().to_string(),
         host_type: "stdio".to_string(),
         allowed_origins: origins,
     };
@@ -90,5 +102,28 @@ fn normalize_origin(raw: &str) -> Option<String> {
 fn push_unique_origin(list: &mut Vec<String>, origin: &str) {
     if !list.iter().any(|existing| existing.eq_ignore_ascii_case(origin)) {
         list.push(origin.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_manifest_points_to_idm_native_host_exe() {
+        let release_exe = std::env::current_dir()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("target")
+            .join("release")
+            .join("native-host.exe");
+        ensure_native_host_registered(&release_exe, &[DEFAULT_EXTENSION_ID]).unwrap();
+        let manifest_path = release_exe.with_file_name("com.idm.native_host.json");
+        let raw = fs::read_to_string(&manifest_path).unwrap();
+        let parsed: NativeMessagingManifest = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.path.ends_with("idm-native-host.exe"));
     }
 }

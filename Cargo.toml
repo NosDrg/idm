@@ -35,6 +35,7 @@ egui = "0.27"
 tray-icon = "0.14"
 arboard = "3.3"
 winreg = "0.52"
+winrt-notification = "0.5"
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",

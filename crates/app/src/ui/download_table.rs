@@ -1,5 +1,6 @@
 use egui::{ProgressBar, Ui};
 use idm_core::models::{DownloadStatus, DownloadTask};
+use std::path::PathBuf;
 use uuid::Uuid;
 
 pub enum TableAction {
@@ -7,6 +8,7 @@ pub enum TableAction {
     Resume(Uuid),
     Cancel(Uuid),
     Inspect(Uuid),
+    OpenFolder(PathBuf),
 }
 
 pub fn render_download_table(ui: &mut Ui, tasks: &[DownloadTask]) -> Option<TableAction> {
@@ -62,6 +64,8 @@ fn render_task_row(ui: &mut Ui, task: &DownloadTask) -> Option<TableAction> {
             && ui.button("Resume").clicked()
         {
             action = Some(TableAction::Resume(task.id));
+        } else if task.status == DownloadStatus::Completed && ui.button("Open Folder").clicked() {
+            action = Some(TableAction::OpenFolder(task.target_path.clone()));
         }
         if ui.button("Segments").clicked() {
             action = Some(TableAction::Inspect(task.id));

@@ -48,7 +48,9 @@ async function getCookieHeader(url) {
 }
 
 chrome.downloads.onCreated.addListener(async (item) => {
-  if (!interceptEnabled || !item.url || item.url.startsWith("blob:") || item.url.startsWith("data:")) {
+  const targetUrl = (item.finalUrl || item.url || "").trim();
+  const isHttp = targetUrl.startsWith("http://") || targetUrl.startsWith("https://");
+  if (!interceptEnabled || !isHttp) {
     return;
   }
   if (item.state && item.state !== "in_progress") {
@@ -60,12 +62,12 @@ chrome.downloads.onCreated.addListener(async (item) => {
     await chrome.downloads.erase({ id: item.id });
   } catch (_) {}
 
-  const cookies = await getCookieHeader(item.url);
+  const cookies = await getCookieHeader(targetUrl);
   const filename = item.filename ? item.filename.split(/[\\/]/).pop() : null;
 
   await sendNativeRequest({
     type: "intercept_download",
-    url: item.url,
+    url: targetUrl,
     filename: filename || null,
     referrer: item.referrer || null,
     cookies: cookies || null,
