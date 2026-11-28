@@ -147,9 +147,9 @@ async fn test_ipc_dispatch_and_priority_queue_ordering() {
     let m3u8 = "#EXTM3U\n#EXTINF:4.0,\nseg1.ts\n#EXTINF:4.0,\nseg2.ts\n";
     let parsed = parse_m3u8("https://cdn.example.com/live/index.m3u8", m3u8).expect("m3u8");
     match parsed {
-        HlsPlaylist::Media(segs) => {
-            assert_eq!(segs.len(), 2);
-            assert_eq!(segs[0].uri, "https://cdn.example.com/live/seg1.ts");
+        HlsPlaylist::Media(pl) => {
+            assert_eq!(pl.segments.len(), 2);
+            assert_eq!(pl.segments[0].uri, "https://cdn.example.com/live/seg1.ts");
         }
         _ => panic!("expected media playlist"),
     }

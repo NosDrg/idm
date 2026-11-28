@@ -10,6 +10,8 @@ pub struct AppSettings {
     pub global_speed_limit_kbps: Option<u64>,
     pub monitor_clipboard: bool,
     pub enable_notifications: bool,
+    #[serde(default)]
+    pub ffmpeg_path: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -25,6 +27,7 @@ impl Default for AppSettings {
             global_speed_limit_kbps: None,
             monitor_clipboard: true,
             enable_notifications: true,
+            ffmpeg_path: None,
         }
     }
 }
@@ -52,17 +55,20 @@ pub struct SettingsModal {
     pub draft: AppSettings,
     pub dir_input: String,
     pub speed_input_kbps: u64,
+    pub ffmpeg_input: String,
 }
 
 impl SettingsModal {
     pub fn new(initial: AppSettings) -> Self {
         let dir_input = initial.default_download_dir.to_string_lossy().to_string();
         let speed_input_kbps = initial.global_speed_limit_kbps.unwrap_or(0);
+        let ffmpeg_input = initial.ffmpeg_path.clone().unwrap_or_default();
         Self {
             is_open: false,
             draft: initial,
             dir_input,
             speed_input_kbps,
+            ffmpeg_input,
         }
     }
 
@@ -80,6 +86,10 @@ impl SettingsModal {
             .show(ctx, |ui| {
                 ui.label("Default Download Directory:");
                 ui.text_edit_singleline(&mut self.dir_input);
+                ui.add_space(6.0);
+
+                ui.label("FFmpeg Binary Path (blank = auto-detect):");
+                ui.text_edit_singleline(&mut self.ffmpeg_input);
                 ui.add_space(6.0);
 
                 ui.add(
@@ -107,6 +117,12 @@ impl SettingsModal {
                         None
                     } else {
                         Some(self.speed_input_kbps)
+                    };
+                    let trimmed_ffmpeg = self.ffmpeg_input.trim();
+                    self.draft.ffmpeg_path = if trimmed_ffmpeg.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed_ffmpeg.to_string())
                     };
                     applied = Some(self.draft.clone());
                 }

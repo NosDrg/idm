@@ -8,7 +8,7 @@ use crate::models::{
     DownloadProgressSnapshot, DownloadRequest, DownloadStatus, DownloadTask, SegmentState,
 };
 use crate::protocol::header_inspector::sanitize_filename;
-use crate::protocol::hls_parser::download_hls_stream;
+use crate::protocol::hls_parser::{download_hls_stream, hls_temp_dir};
 use crate::protocol::http_client::HttpClient;
 use crate::storage::checksum::verify_file_checksum;
 use crate::storage::chunk_writer::ChunkWriter;
@@ -111,12 +111,19 @@ impl DownloadManager {
 impl Downloader for DownloadManager {
     async fn enqueue(&self, req: DownloadRequest) -> Result<Uuid> {
         let meta = self.http_client.probe(&req.url, &req.headers).await?;
-        let filename = req
+        let is_hls = is_hls_url_or_mime(&meta.final_url, meta.content_type.as_deref())
+            || is_hls_url_or_mime(&req.url, meta.content_type.as_deref());
+        let raw_name = req
             .filename
             .as_deref()
             .map(sanitize_filename)
             .or(meta.suggested_filename)
-            .unwrap_or_else(|| "download.bin".to_string());
+            .unwrap_or_else(|| if is_hls { "stream.mp4".into() } else { "download.bin".into() });
+        let filename = if is_hls {
+            ensure_mp4_extension(&raw_name)
+        } else {
+            raw_name
+        };
 
         let target_path = req.target_dir.join(&filename);
         let max_conn = req.max_connections.clamp(1, 32);
@@ -196,6 +203,7 @@ impl Downloader for DownloadManager {
             if let Some(task) = self.repo.get_task(id).await? {
                 let _ = tokio::fs::remove_file(&task.target_path).await;
                 let _ = tokio::fs::remove_file(part_file_path(&task.target_path)).await;
+                let _ = tokio::fs::remove_dir_all(hls_temp_dir(&task.target_path)).await;
             }
         }
         self.repo.delete_task(id).await
@@ -303,8 +311,8 @@ async fn execute_hls_job(
     task: &DownloadTask,
     temp_path: &Path,
     repo: &Arc<dyn StorageRepo>,
-    http: &HttpClient,
-    limiter: &SpeedLimiter,
+    http: &Arc<HttpClient>,
+    limiter: &Arc<SpeedLimiter>,
     job: &Arc<LiveJobState>,
 ) -> Result<()> {
     let counter = job
@@ -326,6 +334,16 @@ async fn execute_hls_job(
     atomic_rename_part(temp_path, &task.target_path).await?;
     repo.update_task_status(task.id, DownloadStatus::Completed, None)
         .await
+}
+
+fn ensure_mp4_extension(name: &str) -> String {
+    if let Some(stem) = name.strip_suffix(".m3u8").or_else(|| name.strip_suffix(".M3U8")) {
+        format!("{stem}.mp4")
+    } else if !name.to_ascii_lowercase().ends_with(".mp4") {
+        format!("{name}.mp4")
+    } else {
+        name.to_string()
+    }
 }
 
 async fn run_segment_pool(

@@ -6,6 +6,7 @@ use crate::ui::tray::{SystemTrayManager, TrayEvent};
 use idm_core::models::{
     DownloadProgressSnapshot, DownloadRequest, DownloadStatus, DownloadTask,
 };
+use idm_core::storage::muxer::set_custom_ffmpeg_path;
 use idm_core::traits::Downloader;
 use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
@@ -48,6 +49,7 @@ impl IdmApp {
         let settings = AppSettings::load_or_default(&settings_path);
         clipboard_enabled.store(settings.monitor_clipboard, Ordering::Relaxed);
         downloader.set_global_speed_limit(settings.global_speed_limit_kbps.map(|k| k * 1024));
+        set_custom_ffmpeg_path(settings.ffmpeg_path.as_ref().map(PathBuf::from));
         let notifications_enabled = Arc::new(AtomicBool::new(settings.enable_notifications));
 
         Self {
@@ -228,6 +230,7 @@ impl eframe::App for IdmApp {
                 .store(new_settings.enable_notifications, Ordering::Relaxed);
             self.downloader
                 .set_global_speed_limit(new_settings.global_speed_limit_kbps.map(|k| k * 1024));
+            set_custom_ffmpeg_path(new_settings.ffmpeg_path.as_ref().map(PathBuf::from));
             new_settings.save_to_disk(&self.settings_path);
             self.settings = new_settings;
         }

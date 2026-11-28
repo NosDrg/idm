@@ -30,6 +30,9 @@ pub enum CoreError {
     #[error("Protocol error: {0}")]
     Protocol(String),
 
+    #[error("Muxing failed: {0}")]
+    MuxingFailed(String),
+
     #[error("Cancelled")]
     Cancelled,
 }
