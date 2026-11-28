@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>IDM Companion</title>
+  <style>
+    body {
+      width: 340px;
+      margin: 0;
+      padding: 12px;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+      background: #18181b;
+      color: #f4f4f5;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid #27272a;
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+    }
+    .status-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ef4444;
+      margin-right: 6px;
+    }
+    .status-dot.online {
+      background: #22c55e;
+    }
+    .section-title {
+      font-weight: 600;
+      font-size: 12px;
+      color: #a1a1aa;
+      margin: 10px 0 6px;
+      text-transform: uppercase;
+    }
+    .item {
+      background: #27272a;
+      padding: 8px;
+      border-radius: 6px;
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .item-url {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      font-size: 12px;
+    }
+    button {
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+      padding: 4px 8px;
+      cursor: pointer;
+      font-size: 11px;
+    }
+    button:hover {
+      background: #1d4ed8;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div><span id="host-dot" class="status-dot"></span><strong id="host-status">Checking host...</strong></div>
+    <label>
+      <input type="checkbox" id="toggle-intercept" checked> Intercept
+    </label>
+  </div>
+  <div class="section-title">Detected Media Streams</div>
+  <div id="media-list"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

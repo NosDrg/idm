@@ -1,0 +1,38 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# SQLite & dữ liệu runtime
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# File tải tạm & kết quả Benchmark
+bench_results.csv
+*.part
+*.tmp
+*.idm
+/tmp/
+/downloads/
+
+# Chrome/Edge Extension đóng gói
+extension/*.zip
+extension/*.crx
+extension/*.pem
+
+# Logs & cấu hình cá nhân
+*.log
+.env
+.env.local
+
+# Windows & IDE
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

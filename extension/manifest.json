@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "IDM Native Companion",
+  "version": "0.1.0",
+  "description": "High-performance download interception and media stream sniffer",
+  "permissions": [
+    "downloads",
+    "nativeMessaging",
+    "webRequest",
+    "tabs",
+    "cookies",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  }
+}
