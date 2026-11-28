@@ -5,7 +5,8 @@ use crate::engine::worker::{SegmentWorker, SegmentWorkerContext};
 use crate::error::{CoreError, Result};
 use crate::ipc::named_pipe_server::is_hls_url_or_mime;
 use crate::models::{
-    DownloadProgressSnapshot, DownloadRequest, DownloadStatus, DownloadTask, SegmentState,
+    ChecksumSpec, DownloadProgressSnapshot, DownloadRequest, DownloadStatus, DownloadTask,
+    SegmentState,
 };
 use crate::protocol::header_inspector::sanitize_filename;
 use crate::protocol::hls_parser::{download_hls_stream, hls_temp_dir};
@@ -231,6 +232,10 @@ impl Downloader for DownloadManager {
                 meta.last_modified,
             )
             .await
+    }
+
+    async fn update_task_checksum(&self, id: Uuid, checksum: Option<ChecksumSpec>) -> Result<()> {
+        self.repo.update_task_checksum(id, checksum).await
     }
 
     async fn cancel(&self, id: Uuid, delete_file: bool) -> Result<()> {

@@ -26,6 +26,55 @@ pub struct ChecksumSpec {
     pub expected_hex: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ProxyConfig {
+    #[default]
+    None,
+    Http {
+        host: String,
+        port: u16,
+        username: Option<String>,
+        password: Option<String>,
+    },
+    Socks5 {
+        host: String,
+        port: u16,
+        username: Option<String>,
+        password: Option<String>,
+    },
+}
+
+impl ProxyConfig {
+    pub fn to_proxy_url(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Http { host, port, .. } if !host.trim().is_empty() => {
+                Some(format!("http://{}:{port}", host.trim()))
+            }
+            Self::Socks5 { host, port, .. } if !host.trim().is_empty() => {
+                Some(format!("socks5h://{}:{port}", host.trim()))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn credentials(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Http {
+                username: Some(u),
+                password,
+                ..
+            }
+            | Self::Socks5 {
+                username: Some(u),
+                password,
+                ..
+            } if !u.trim().is_empty() => Some((u.trim(), password.as_deref().unwrap_or(""))),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SegmentState {
     pub id: u8,

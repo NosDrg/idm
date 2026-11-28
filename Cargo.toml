@@ -14,7 +14,7 @@ license = "MIT"
 
 [workspace.dependencies]
 tokio = { version = "1.37", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "gzip", "brotli"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "gzip", "brotli", "socks"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

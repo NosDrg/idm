@@ -1,5 +1,5 @@
 use crate::error::{CoreError, Result};
-use crate::models::{DownloadStatus, DownloadTask, SegmentState};
+use crate::models::{ChecksumSpec, DownloadStatus, DownloadTask, SegmentState};
 use crate::traits::StorageRepo;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -131,6 +131,16 @@ impl StorageRepo for SqliteRepo {
         guard.execute(
             "UPDATE download_tasks SET url = ?1, headers_json = ?2, etag = ?3, last_modified = ?4, error_message = NULL WHERE id = ?5",
             params![new_url, headers_json, etag, last_modified, id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    async fn update_task_checksum(&self, id: Uuid, checksum: Option<ChecksumSpec>) -> Result<()> {
+        let checksum_json = checksum.as_ref().map(serde_json::to_string).transpose()?;
+        let guard = self.lock_conn()?;
+        guard.execute(
+            "UPDATE download_tasks SET checksum_json = ?1 WHERE id = ?2",
+            params![checksum_json, id.to_string()],
         )?;
         Ok(())
     }

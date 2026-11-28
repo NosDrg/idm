@@ -1,4 +1,4 @@
-use egui::{ProgressBar, Ui};
+use egui::{Color32, ProgressBar, RichText, Ui};
 use idm_core::models::{DownloadStatus, DownloadTask};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -6,7 +6,11 @@ use uuid::Uuid;
 pub enum TableAction {
     Pause(Uuid),
     Resume(Uuid),
-    RefreshLink { id: Uuid, current_url: String },
+    RefreshLink {
+        id: Uuid,
+        current_url: String,
+        current_sha256: String,
+    },
     Cancel(Uuid),
     Inspect(Uuid),
     OpenFolder(PathBuf),
@@ -17,11 +21,12 @@ pub fn render_download_table(ui: &mut Ui, tasks: &[DownloadTask]) -> Option<Tabl
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("downloads_grid")
             .striped(true)
-            .min_col_width(80.0)
+            .min_col_width(75.0)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
                 ui.strong("File Name");
                 ui.strong("Status");
+                ui.strong("Integrity");
                 ui.strong("Size");
                 ui.strong("Progress");
                 ui.strong("Connections");
@@ -43,6 +48,7 @@ fn render_task_row(ui: &mut Ui, task: &DownloadTask) -> Option<TableAction> {
     let mut action = None;
     ui.label(&task.filename);
     ui.label(format!("{:?}", task.status));
+    render_checksum_badge(ui, task);
 
     let size_text = match task.total_bytes {
         Some(total) => format!("{} / {}", format_bytes(task.downloaded_bytes), format_bytes(total)),
@@ -66,9 +72,15 @@ fn render_task_row(ui: &mut Ui, task: &DownloadTask) -> Option<TableAction> {
                 action = Some(TableAction::Resume(task.id));
             }
             if ui.button("Refresh Link").clicked() {
+                let sha = task
+                    .checksum
+                    .as_ref()
+                    .map(|c| c.expected_hex.clone())
+                    .unwrap_or_default();
                 action = Some(TableAction::RefreshLink {
                     id: task.id,
                     current_url: task.url.clone(),
+                    current_sha256: sha,
                 });
             }
         } else if task.status == DownloadStatus::Completed && ui.button("Open Folder").clicked() {
@@ -82,6 +94,23 @@ fn render_task_row(ui: &mut Ui, task: &DownloadTask) -> Option<TableAction> {
         }
     });
     action
+}
+
+fn render_checksum_badge(ui: &mut Ui, task: &DownloadTask) {
+    let is_mismatch = task
+        .error_message
+        .as_deref()
+        .map(|m| m.to_ascii_lowercase().contains("checksum mismatch"))
+        .unwrap_or(false);
+    if is_mismatch {
+        ui.label(RichText::new("Checksum Mismatch").color(Color32::from_rgb(239, 68, 68)).strong());
+    } else if task.status == DownloadStatus::Completed && task.checksum.is_some() {
+        ui.label(RichText::new("Verified").color(Color32::from_rgb(34, 197, 94)).strong());
+    } else if task.checksum.is_some() {
+        ui.label(RichText::new("SHA-256 Set").color(Color32::from_rgb(148, 163, 184)));
+    } else {
+        ui.label("-");
+    }
 }
 
 pub fn format_bytes(bytes: u64) -> String {
