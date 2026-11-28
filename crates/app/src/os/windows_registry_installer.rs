@@ -8,6 +8,8 @@ use winreg::RegKey;
 
 const CHROME_NM_KEY: &str = r"Software\Google\Chrome\NativeMessagingHosts";
 const EDGE_NM_KEY: &str = r"Software\Microsoft\Edge\NativeMessagingHosts";
+const WINDOWS_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE_NAME: &str = "IdmApp";
 pub const DEFAULT_EXTENSION_ID: &str = "lakjkaofjacajfejicacfdfpdfgklhaa";
 pub const DEFAULT_ALLOWED_ORIGIN: &str = "chrome-extension://lakjkaofjacajfejicacfdfpdfgklhaa/";
 
@@ -103,6 +105,21 @@ fn push_unique_origin(list: &mut Vec<String>, origin: &str) {
     if !list.iter().any(|existing| existing.eq_ignore_ascii_case(origin)) {
         list.push(origin.to_string());
     }
+}
+
+pub fn set_start_with_windows(enabled: bool) -> Result<()> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (run_key, _) = hkcu
+        .create_subkey(WINDOWS_RUN_KEY)
+        .context("Failed to open HKCU\\...\\Run")?;
+    if enabled {
+        let exe = std::env::current_exe().context("Failed to resolve current_exe")?;
+        let cmd = format!("\"{}\" --tray", exe.to_string_lossy());
+        run_key.set_value(RUN_VALUE_NAME, &cmd)?;
+    } else {
+        let _ = run_key.delete_value(RUN_VALUE_NAME);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

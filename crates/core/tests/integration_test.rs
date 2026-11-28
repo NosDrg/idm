@@ -8,6 +8,7 @@ use idm_core::models::{
 use idm_core::protocol::hls_parser::{parse_m3u8, HlsPlaylist};
 use idm_core::protocol::http_client::HttpClient;
 use idm_core::queue::priority_queue::PriorityQueue;
+use idm_core::storage::file_allocator::category_subfolder_for_filename;
 use idm_core::storage::sqlite_repo::SqliteRepo;
 use idm_core::traits::{Downloader, IpcTransport};
 use sha2::{Digest, Sha256};
@@ -143,6 +144,13 @@ async fn test_ipc_dispatch_and_priority_queue_ordering() {
 
     let pong = ipc.dispatch(IpcRequest::Ping).await;
     assert!(matches!(pong, IpcResponse::Pong));
+
+    assert_eq!(category_subfolder_for_filename("archive.zip"), "Compressed");
+    assert_eq!(category_subfolder_for_filename("installer.msi"), "Programs");
+    assert_eq!(category_subfolder_for_filename("report.pdf"), "Documents");
+    assert_eq!(category_subfolder_for_filename("movie.mp4"), "Video");
+    assert_eq!(category_subfolder_for_filename("song.flac"), "Music");
+    assert_eq!(category_subfolder_for_filename("unknown.bin"), "General");
 
     let m3u8 = "#EXTM3U\n#EXTINF:4.0,\nseg1.ts\n#EXTINF:4.0,\nseg2.ts\n";
     let parsed = parse_m3u8("https://cdn.example.com/live/index.m3u8", m3u8).expect("m3u8");

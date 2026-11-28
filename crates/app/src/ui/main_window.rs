@@ -1,4 +1,5 @@
 use crate::os::notifier::{notify_download_completed, notify_download_failed};
+use crate::os::windows_registry_installer::set_start_with_windows;
 use crate::ui::download_table::{render_download_table, TableAction};
 use crate::ui::progress_dialog::ProgressDialog;
 use crate::ui::settings_modal::{AppSettings, SettingsModal};
@@ -6,6 +7,7 @@ use crate::ui::tray::{SystemTrayManager, TrayEvent};
 use idm_core::models::{
     DownloadProgressSnapshot, DownloadRequest, DownloadStatus, DownloadTask,
 };
+use idm_core::storage::file_allocator::set_auto_categorize;
 use idm_core::storage::muxer::set_custom_ffmpeg_path;
 use idm_core::traits::Downloader;
 use std::collections::HashMap;
@@ -27,14 +29,19 @@ pub struct IdmApp {
     pub settings_modal: SettingsModal,
     pub progress_dialog: ProgressDialog,
     pub inspected_id: Option<Uuid>,
+    pub refresh_modal_task: Option<Uuid>,
+    pub refresh_url_input: String,
     pub cached_tasks: Arc<Mutex<Vec<DownloadTask>>>,
     pub cached_snapshot: Arc<Mutex<Option<DownloadProgressSnapshot>>>,
     pub clipboard_enabled: Arc<AtomicBool>,
     pub notifications_enabled: Arc<AtomicBool>,
+    pub ipc_show_window_flag: Arc<AtomicBool>,
     pub clipboard_rx: Receiver<String>,
     pub tray: Option<SystemTrayManager>,
     pub last_refresh: Instant,
     pub listener_spawned: bool,
+    pub allow_exit: bool,
+    pub hidden_to_tray: Arc<AtomicBool>,
 }
 
 impl IdmApp {
@@ -45,12 +52,16 @@ impl IdmApp {
         clipboard_rx: Receiver<String>,
         tray: Option<SystemTrayManager>,
         settings_path: PathBuf,
+        ipc_show_window_flag: Arc<AtomicBool>,
     ) -> Self {
         let settings = AppSettings::load_or_default(&settings_path);
         clipboard_enabled.store(settings.monitor_clipboard, Ordering::Relaxed);
         downloader.set_global_speed_limit(settings.global_speed_limit_kbps.map(|k| k * 1024));
         set_custom_ffmpeg_path(settings.ffmpeg_path.as_ref().map(PathBuf::from));
+        set_auto_categorize(settings.auto_categorize);
+        let _ = set_start_with_windows(settings.start_with_windows);
         let notifications_enabled = Arc::new(AtomicBool::new(settings.enable_notifications));
+        let start_hidden = std::env::args().any(|a| a == "--tray" || a == "--minimized");
 
         Self {
             downloader,
@@ -61,14 +72,19 @@ impl IdmApp {
             settings_path,
             progress_dialog: ProgressDialog::new(),
             inspected_id: None,
+            refresh_modal_task: None,
+            refresh_url_input: String::new(),
             cached_tasks: Arc::new(Mutex::new(Vec::new())),
             cached_snapshot: Arc::new(Mutex::new(None)),
             clipboard_enabled,
             notifications_enabled,
+            ipc_show_window_flag,
             clipboard_rx,
             tray,
             last_refresh: Instant::now() - Duration::from_secs(5),
             listener_spawned: false,
+            allow_exit: false,
+            hidden_to_tray: Arc::new(AtomicBool::new(start_hidden)),
         }
     }
 
@@ -128,6 +144,11 @@ impl IdmApp {
                     egui_ctx.request_repaint();
                 });
             }
+            TableAction::RefreshLink { id, current_url } => {
+                self.refresh_modal_task = Some(id);
+                self.refresh_url_input = current_url;
+                ctx.request_repaint();
+            }
             TableAction::Cancel(id) => {
                 self.rt.spawn(async move {
                     let _ = dl.cancel(id, false).await;
@@ -148,7 +169,18 @@ impl IdmApp {
         }
     }
 
+    fn restore_main_window(&self, ctx: &egui::Context) {
+        self.hidden_to_tray.store(false, Ordering::Relaxed);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
     fn poll_background_events(&mut self, ctx: &egui::Context) {
+        if self.ipc_show_window_flag.swap(false, Ordering::AcqRel) {
+            self.restore_main_window(ctx);
+        }
         while let Ok(clip_url) = self.clipboard_rx.try_recv() {
             self.url_input = clip_url;
             ctx.request_repaint();
@@ -161,10 +193,7 @@ impl IdmApp {
             let egui_ctx = ctx.clone();
             match ev {
                 TrayEvent::ShowWindow => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    ctx.request_repaint();
+                    self.restore_main_window(ctx);
                 }
                 TrayEvent::PauseAll => {
                     self.rt.spawn(async move {
@@ -187,9 +216,47 @@ impl IdmApp {
                     });
                 }
                 TrayEvent::Quit => {
+                    self.allow_exit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+        }
+    }
+
+    fn show_refresh_link_modal(&mut self, ctx: &egui::Context) {
+        let Some(task_id) = self.refresh_modal_task else {
+            return;
+        };
+        let mut open = true;
+        let mut close_modal = false;
+        egui::Window::new("Refresh Download Address")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Paste new signed/refreshed URL (retains existing .idm.part progress):");
+                ui.add(egui::TextEdit::singleline(&mut self.refresh_url_input).desired_width(420.0));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Update & Resume").clicked() && !self.refresh_url_input.trim().is_empty() {
+                        let new_url = self.refresh_url_input.trim().to_string();
+                        let dl = Arc::clone(&self.downloader);
+                        let egui_ctx = ctx.clone();
+                        self.rt.spawn(async move {
+                            if dl.refresh_download_url(task_id, new_url, None).await.is_ok() {
+                                let _ = dl.resume(task_id).await;
+                            }
+                            egui_ctx.request_repaint();
+                        });
+                        close_modal = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_modal = true;
+                    }
+                });
+            });
+        if !open || close_modal {
+            self.refresh_modal_task = None;
         }
     }
 }
@@ -198,6 +265,12 @@ impl eframe::App for IdmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ensure_state_listener(ctx);
         self.poll_background_events(ctx);
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_exit {
+            self.hidden_to_tray.store(true, Ordering::Relaxed);
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
 
         let tasks = self
             .cached_tasks
@@ -210,7 +283,8 @@ impl eframe::App for IdmApp {
                 DownloadStatus::Connecting | DownloadStatus::Downloading | DownloadStatus::Verifying
             )
         });
-        let is_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let is_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+            || self.hidden_to_tray.load(Ordering::Relaxed);
 
         if has_active && !is_minimized {
             self.refresh_active_telemetry();
@@ -223,6 +297,8 @@ impl eframe::App for IdmApp {
             }
         });
 
+        self.show_refresh_link_modal(ctx);
+
         if let Some(new_settings) = self.settings_modal.show(ctx) {
             self.clipboard_enabled
                 .store(new_settings.monitor_clipboard, Ordering::Relaxed);
@@ -231,6 +307,8 @@ impl eframe::App for IdmApp {
             self.downloader
                 .set_global_speed_limit(new_settings.global_speed_limit_kbps.map(|k| k * 1024));
             set_custom_ffmpeg_path(new_settings.ffmpeg_path.as_ref().map(PathBuf::from));
+            set_auto_categorize(new_settings.auto_categorize);
+            let _ = set_start_with_windows(new_settings.start_with_windows);
             new_settings.save_to_disk(&self.settings_path);
             self.settings = new_settings;
         }
@@ -295,6 +373,7 @@ fn spawn_external_event_watcher(
         loop {
             interval.tick().await;
             let Ok(tasks) = dl.list_all().await else {
+                ctx.request_repaint();
                 continue;
             };
             let changed = detect_transitions_and_notify(
@@ -308,8 +387,8 @@ fn spawn_external_event_watcher(
                 if let Ok(mut guard) = tasks_slot.lock() {
                     *guard = tasks;
                 }
-                ctx.request_repaint();
             }
+            ctx.request_repaint();
         }
     });
 }

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 pub enum TrayEvent {
     ShowWindow,
@@ -20,7 +20,7 @@ pub struct SystemTrayManager {
 impl SystemTrayManager {
     pub fn init() -> Result<Self> {
         let menu = Menu::new();
-        let show_item = MenuItem::new("Open IDM", true, None);
+        let show_item = MenuItem::new("Show", true, None);
         let pause_item = MenuItem::new("Pause All", true, None);
         let resume_item = MenuItem::new("Resume All", true, None);
         let quit_item = MenuItem::new("Exit", true, None);
@@ -53,18 +53,23 @@ impl SystemTrayManager {
     }
 
     pub fn poll_event(&self) -> Option<TrayEvent> {
-        let ev: MenuEvent = MenuEvent::receiver().try_recv().ok()?;
-        if ev.id == self.show_id {
-            Some(TrayEvent::ShowWindow)
-        } else if ev.id == self.pause_id {
-            Some(TrayEvent::PauseAll)
-        } else if ev.id == self.resume_id {
-            Some(TrayEvent::ResumeAll)
-        } else if ev.id == self.quit_id {
-            Some(TrayEvent::Quit)
-        } else {
-            None
+        if let Ok(ev) = MenuEvent::receiver().try_recv() {
+            if ev.id == self.show_id {
+                return Some(TrayEvent::ShowWindow);
+            } else if ev.id == self.pause_id {
+                return Some(TrayEvent::PauseAll);
+            } else if ev.id == self.resume_id {
+                return Some(TrayEvent::ResumeAll);
+            } else if ev.id == self.quit_id {
+                return Some(TrayEvent::Quit);
+            }
         }
+        while let Ok(tray_ev) = TrayIconEvent::receiver().try_recv() {
+            if matches!(tray_ev, TrayIconEvent::Click { .. }) {
+                return Some(TrayEvent::ShowWindow);
+            }
+        }
+        None
     }
 }
 

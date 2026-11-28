@@ -5,6 +5,7 @@ use crate::protocol::header_inspector::extract_filename_from_url;
 use crate::traits::{Downloader, IpcTransport};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{ServerOptions, NamedPipeServer as TokioPipeServer};
@@ -22,6 +23,7 @@ pub struct NamedPipeServer {
     pub downloader: Arc<dyn Downloader>,
     pub default_download_dir: PathBuf,
     pub detected_media: Arc<Mutex<Vec<DetectedMediaStream>>>,
+    pub show_window_requested: Arc<AtomicBool>,
 }
 
 impl NamedPipeServer {
@@ -36,7 +38,12 @@ impl NamedPipeServer {
             downloader,
             default_download_dir: default_dir,
             detected_media: Arc::new(Mutex::new(Vec::new())),
+            show_window_requested: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn take_show_window_request(&self) -> bool {
+        self.show_window_requested.swap(false, Ordering::AcqRel)
     }
 
     pub fn with_download_dir(mut self, dir: PathBuf) -> Self {
@@ -68,6 +75,7 @@ impl IpcTransport for NamedPipeServer {
                 downloader: Arc::clone(&self.downloader),
                 default_download_dir: self.default_download_dir.clone(),
                 detected_media: Arc::clone(&self.detected_media),
+                show_window_requested: Arc::clone(&self.show_window_requested),
             };
 
             tokio::spawn(async move {
@@ -79,6 +87,10 @@ impl IpcTransport for NamedPipeServer {
     async fn dispatch(&self, request: IpcRequest) -> IpcResponse {
         match request {
             IpcRequest::Ping => IpcResponse::Pong,
+            IpcRequest::ShowWindow => {
+                self.show_window_requested.store(true, Ordering::Release);
+                IpcResponse::Ok
+            }
             IpcRequest::InterceptDownload {
                 url,
                 filename,
@@ -137,6 +149,16 @@ impl IpcTransport for NamedPipeServer {
                 },
             },
             IpcRequest::Resume { id } => match self.downloader.resume(id).await {
+                Ok(()) => IpcResponse::Ok,
+                Err(e) => IpcResponse::Error {
+                    message: e.to_string(),
+                },
+            },
+            IpcRequest::RefreshUrl {
+                id,
+                new_url,
+                headers,
+            } => match self.downloader.refresh_download_url(id, new_url, headers).await {
                 Ok(()) => IpcResponse::Ok,
                 Err(e) => IpcResponse::Error {
                     message: e.to_string(),

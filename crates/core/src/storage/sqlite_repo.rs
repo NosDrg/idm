@@ -2,6 +2,7 @@ use crate::error::{CoreError, Result};
 use crate::models::{DownloadStatus, DownloadTask, SegmentState};
 use crate::traits::StorageRepo;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -113,6 +114,23 @@ impl StorageRepo for SqliteRepo {
         guard.execute(
             "UPDATE download_tasks SET status = ?1, error_message = ?2 WHERE id = ?3",
             params![status_json, err, id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    async fn update_task_url(
+        &self,
+        id: Uuid,
+        new_url: &str,
+        new_headers: &HashMap<String, String>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    ) -> Result<()> {
+        let headers_json = serde_json::to_string(new_headers)?;
+        let guard = self.lock_conn()?;
+        guard.execute(
+            "UPDATE download_tasks SET url = ?1, headers_json = ?2, etag = ?3, last_modified = ?4, error_message = NULL WHERE id = ?5",
+            params![new_url, headers_json, etag, last_modified, id.to_string()],
         )?;
         Ok(())
     }

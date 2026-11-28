@@ -12,7 +12,7 @@ use crate::protocol::hls_parser::{download_hls_stream, hls_temp_dir};
 use crate::protocol::http_client::HttpClient;
 use crate::storage::checksum::verify_file_checksum;
 use crate::storage::chunk_writer::ChunkWriter;
-use crate::storage::file_allocator::part_file_path;
+use crate::storage::file_allocator::{part_file_path, resolve_target_directory};
 use crate::traits::{Downloader, StorageRepo};
 use std::collections::HashMap;
 use std::path::Path;
@@ -125,7 +125,8 @@ impl Downloader for DownloadManager {
             raw_name
         };
 
-        let target_path = req.target_dir.join(&filename);
+        let target_dir = resolve_target_directory(&req.target_dir, &filename)?;
+        let target_path = target_dir.join(&filename);
         let max_conn = req.max_connections.clamp(1, 32);
         let segments = build_initial_segments(meta.content_length, meta.accepts_ranges, max_conn);
 
@@ -195,6 +196,41 @@ impl Downloader for DownloadManager {
             .await?;
         self.spawn_job(task);
         Ok(())
+    }
+
+    async fn refresh_download_url(
+        &self,
+        id: Uuid,
+        new_url: String,
+        new_headers: Option<HashMap<String, String>>,
+    ) -> Result<()> {
+        self.stop_and_await_job(id).await;
+        let mut task = self
+            .repo
+            .get_task(id)
+            .await?
+            .ok_or(CoreError::NotFound(id))?;
+        if !matches!(task.status, DownloadStatus::Paused | DownloadStatus::Failed) {
+            return Err(CoreError::Protocol(
+                "Only paused or failed downloads can refresh URL".into(),
+            ));
+        }
+
+        if let Some(hdrs) = new_headers {
+            for (k, v) in hdrs {
+                task.headers.insert(k, v);
+            }
+        }
+        let meta = self.http_client.probe(&new_url, &task.headers).await?;
+        self.repo
+            .update_task_url(
+                id,
+                &meta.final_url,
+                &task.headers,
+                meta.etag,
+                meta.last_modified,
+            )
+            .await
     }
 
     async fn cancel(&self, id: Uuid, delete_file: bool) -> Result<()> {

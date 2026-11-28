@@ -2,6 +2,10 @@ use egui::{Context, Window};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub default_download_dir: PathBuf,
@@ -12,6 +16,10 @@ pub struct AppSettings {
     pub enable_notifications: bool,
     #[serde(default)]
     pub ffmpeg_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_categorize: bool,
+    #[serde(default)]
+    pub start_with_windows: bool,
 }
 
 impl Default for AppSettings {
@@ -28,6 +36,8 @@ impl Default for AppSettings {
             monitor_clipboard: true,
             enable_notifications: true,
             ffmpeg_path: None,
+            auto_categorize: true,
+            start_with_windows: false,
         }
     }
 }
@@ -104,10 +114,18 @@ impl SettingsModal {
                     egui::Slider::new(&mut self.speed_input_kbps, 0..=100_000)
                         .text("Speed Limit (KB/s, 0 = Unlimited)"),
                 );
+                ui.checkbox(
+                    &mut self.draft.auto_categorize,
+                    "Auto-categorize downloads into subfolders (Compressed, Programs, Video, etc.)",
+                );
                 ui.checkbox(&mut self.draft.monitor_clipboard, "Auto-capture URLs from Clipboard");
                 ui.checkbox(
                     &mut self.draft.enable_notifications,
                     "Enable Windows Toast Notifications",
+                );
+                ui.checkbox(
+                    &mut self.draft.start_with_windows,
+                    "Start with Windows (System Tray)",
                 );
                 ui.add_space(10.0);
 

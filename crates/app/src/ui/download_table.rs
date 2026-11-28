@@ -6,6 +6,7 @@ use uuid::Uuid;
 pub enum TableAction {
     Pause(Uuid),
     Resume(Uuid),
+    RefreshLink { id: Uuid, current_url: String },
     Cancel(Uuid),
     Inspect(Uuid),
     OpenFolder(PathBuf),
@@ -60,10 +61,16 @@ fn render_task_row(ui: &mut Ui, task: &DownloadTask) -> Option<TableAction> {
     ui.horizontal(|ui| {
         if task.status == DownloadStatus::Downloading && ui.button("Pause").clicked() {
             action = Some(TableAction::Pause(task.id));
-        } else if matches!(task.status, DownloadStatus::Paused | DownloadStatus::Failed)
-            && ui.button("Resume").clicked()
-        {
-            action = Some(TableAction::Resume(task.id));
+        } else if matches!(task.status, DownloadStatus::Paused | DownloadStatus::Failed) {
+            if ui.button("Resume").clicked() {
+                action = Some(TableAction::Resume(task.id));
+            }
+            if ui.button("Refresh Link").clicked() {
+                action = Some(TableAction::RefreshLink {
+                    id: task.id,
+                    current_url: task.url.clone(),
+                });
+            }
         } else if task.status == DownloadStatus::Completed && ui.button("Open Folder").clicked() {
             action = Some(TableAction::OpenFolder(task.target_path.clone()));
         }

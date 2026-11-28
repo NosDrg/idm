@@ -56,6 +56,38 @@
       flex: 1;
       font-size: 12px;
     }
+    .filter-box {
+      background: #27272a;
+      padding: 8px;
+      border-radius: 6px;
+      margin-top: 8px;
+    }
+    .filter-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    input[type="number"], textarea {
+      background: #18181b;
+      color: #f4f4f5;
+      border: 1px solid #3f3f46;
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-size: 12px;
+    }
+    textarea {
+      width: 100%;
+      box-sizing: border-box;
+      resize: vertical;
+      height: 48px;
+      font-family: inherit;
+    }
+    .hint {
+      font-size: 11px;
+      color: #a1a1aa;
+      margin-top: 4px;
+    }
     button {
       background: #2563eb;
       color: #fff;
@@ -79,6 +111,17 @@
   </div>
   <div class="section-title">Detected Media Streams</div>
   <div id="media-list"></div>
+
+  <div class="section-title">Smart Interception Filters</div>
+  <div class="filter-box">
+    <div class="filter-row">
+      <span>Min File Size (KB):</span>
+      <input type="number" id="min-size-kb" min="0" step="50" value="500" style="width: 80px;">
+    </div>
+    <div style="margin-bottom: 4px;">Domain Blacklist (comma/newline):</div>
+    <textarea id="domain-blacklist" placeholder="example.com, internal.corp"></textarea>
+    <div class="hint">Tip: Hold <strong>Alt</strong> while clicking a link to bypass IDM.</div>
+  </div>
   <script src="popup.js"></script>
 </body>
 </html>

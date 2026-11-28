@@ -78,6 +78,7 @@ pub fn ensure_main_app_running() -> Result<()> {
     let app_exe = current_exe.with_file_name("idm-app.exe");
     if app_exe.exists() {
         Command::new(&app_exe)
+            .arg("--tray")
             .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
             .spawn()
             .context("Failed to auto-launch idm-app.exe")?;

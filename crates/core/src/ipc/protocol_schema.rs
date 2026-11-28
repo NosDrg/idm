@@ -10,6 +10,7 @@ pub const NATIVE_HOST_NAME: &str = "com.idm.native_host";
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IpcRequest {
     Ping,
+    ShowWindow,
     InterceptDownload {
         url: String,
         filename: Option<String>,
@@ -29,6 +30,11 @@ pub enum IpcRequest {
     },
     Resume {
         id: Uuid,
+    },
+    RefreshUrl {
+        id: Uuid,
+        new_url: String,
+        headers: Option<HashMap<String, String>>,
     },
     Cancel {
         id: Uuid,
